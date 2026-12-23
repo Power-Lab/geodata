@@ -66,12 +66,28 @@ def get_windturbineconfig(turbine: str):
 GENERIC_CURVE_TABLE = "resources/windturbine/generic/sam_generic_power_curves.csv"
 DEFAULT_CUT_IN = 3.0  # m/s, PLUSWIND's default
 DEFAULT_CUT_OUT = 25.0  # m/s, PLUSWIND's default
+CUT_STEP = 1e-6  # m/s, width of the on/off step at the cut speeds
 
 
 def _apply_cut_speeds(V: np.ndarray, P: np.ndarray, cut_in: float, cut_out: float):
-    """Zero the curve at or below cut-in and at or above cut-out (SAM's convention)."""
-    P = np.where((V > cut_in) & (V < cut_out), P, 0.0)
-    return V, P
+    """Zero the curve below cut-in and above cut-out, with a step at both speeds.
+
+    The curve keeps its own value at the cut-in and cut-out speeds themselves, so the
+    turbine runs from cut-in to cut-out and power does not ramp over the table's
+    spacing on either side. Works for cut speeds between table points too.
+    """
+    V, P = np.asarray(V, float), np.asarray(P, float)
+    run = (V > cut_in) & (V < cut_out)
+    off_low, off_high = V < cut_in - CUT_STEP, V > cut_out + CUT_STEP
+    v = [V[off_low], V[run], V[off_high]]
+    p = [0.0 * V[off_low], P[run], 0.0 * V[off_high]]
+    if V[0] <= cut_in <= V[-1]:
+        v.insert(1, [cut_in - CUT_STEP, cut_in])
+        p.insert(1, [0.0, np.interp(cut_in, V, P)])
+    if V[0] <= cut_out <= V[-1]:
+        v.insert(-1, [cut_out, cut_out + CUT_STEP])
+        p.insert(-1, [np.interp(cut_out, V, P), 0.0])
+    return np.concatenate(v), np.concatenate(p)
 
 
 def get_generic_windturbineconfig(
@@ -87,8 +103,8 @@ def get_generic_windturbineconfig(
     speed 80 m/s, sea-level air density (see ``scripts/make_generic_power_curves.py``).
     Normalised by rated power, such a curve depends only on the specific power, so
     the table holds one curve per integer W/m2 from 150 to 600; non-integer values
-    are interpolated linearly between neighbours. Power is zero at or below
-    ``cut_in`` and at or above ``cut_out``.
+    are interpolated linearly between neighbours. Power is zero below ``cut_in``
+    and above ``cut_out``.
 
     Args:
         specific_power: Rated power divided by rotor swept area, in W/m2.
@@ -138,7 +154,7 @@ def get_windturbineconfig_from_csv(
 
     The CSV needs columns ``wind_speed_ms`` and ``power_kw``. Power is returned as a
     fraction of the curve's maximum (taken as rated power). If ``cut_in`` or
-    ``cut_out`` is given, power is set to zero at or below / at or above it.
+    ``cut_out`` is given, power is set to zero below / above it.
     """
     import pandas as pd
 

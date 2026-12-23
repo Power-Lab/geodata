@@ -67,6 +67,32 @@ def hub_air_density(sp, t2m, hub_height: float):
     return rho
 
 
+def level_temperature(met: xr.Dataset) -> xr.DataArray:
+    """Temperature (K) that sets the height of ERA5's lowest model levels.
+
+    The levels are fixed fractions of surface pressure, so their height above ground is
+    proportional to the air's virtual temperature (hypsometric equation): they sit lower
+    in cold air. The 2 m temperature stands for the layer; with the 2 m dewpoint
+    (``d2m``) in ``met``, humidity is included (up to about 1% in the humid tropics).
+
+    Args:
+        met: Dataset with ``t2m`` (K) and optionally ``d2m`` (K) with ``sp`` (Pa), e.g. from
+            :func:`surface_pressure_temperature`.
+    """
+    t = met["t2m"]
+    if "d2m" in met and "sp" in met:
+        td = met["d2m"]
+        e = 611.2 * np.exp(17.67 * (td - 273.15) / (td - 29.65))
+        q = 0.622 * e / (met["sp"] - 0.378 * e)
+        t = t * (1.0 + 0.608 * q)
+        source = "ERA5 t2m and d2m (virtual temperature)"
+    else:
+        source = "ERA5 t2m"
+    t = t.rename("level_temperature")
+    t.attrs = {"units": "K", "source": source}
+    return t
+
+
 def surface_pressure_temperature(
     files: str | Path | Iterable[str | Path],
     xs: slice | None = None,
@@ -79,8 +105,9 @@ def surface_pressure_temperature(
         xs, ys: Optional longitude (-180..180) and latitude slices.
 
     Returns:
-        Dataset with ``sp`` (Pa) and ``t2m`` (K), dims (time, y, x), loaded in memory;
-        usable as the ``air_density`` argument of the wind models' ``estimate``.
+        Dataset with ``sp`` (Pa), ``t2m`` (K) and, where the files have it, ``d2m`` (K),
+        dims (time, y, x), loaded in memory; usable as the ``air_density`` and
+        ``air_temperature`` arguments of the wind models' ``estimate``.
     """
     if isinstance(files, (str, Path)):
         files = sorted(glob.glob(str(files))) or [str(files)]
@@ -95,7 +122,7 @@ def surface_pressure_temperature(
         missing = [v for v in ("sp", "t2m") if v not in ds]
         if missing:
             raise ValueError(f"Single-level files lack {missing}; air density needs sp and t2m.")
-        ds = to_lon180(ds[["sp", "t2m"]], "x")
+        ds = to_lon180(ds[["sp", "t2m"] + (["d2m"] if "d2m" in ds else [])], "x")
         if xs is not None:
             ds = ds.sel(x=_ordered(ds["x"], xs))
         if ys is not None:
@@ -104,7 +131,7 @@ def surface_pressure_temperature(
 
     out = out.drop_vars([c for c in out.coords if c not in ("time", "y", "x")])
     out = out.transpose("time", "y", "x")
-    out.attrs.update(source="ERA5 single levels (sp, t2m)")
+    out.attrs.update(source=f"ERA5 single levels ({', '.join(out.data_vars)})")
     return out
 
 
@@ -119,7 +146,7 @@ def align_to(field: xr.DataArray, like: xr.DataArray) -> xr.DataArray:
     missing = np.setdiff1d(like["time"].values, field["time"].values)
     if missing.size:
         raise ValueError(
-            f"Air-density input lacks {missing.size} of the wind time stamps "
+            f"Air-density or temperature input lacks {missing.size} of the wind time stamps "
             f"(first: {missing[0]})."
         )
     out = field.sel(time=like["time"])

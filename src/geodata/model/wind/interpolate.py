@@ -25,8 +25,11 @@ from xarray.namedarray.pycompat import array_type
 from ...logging import logger
 from ...utils import rechunk_dataset
 from ._base import WindBaseModel
+from .density import align_to, level_temperature
 
+# Heights (m) in the standard atmosphere, surface temperature T_STD.
 # See https://confluence.ecmwf.int/display/UDOC/L137+model+level+definitions
+T_STD = 288.15
 LEVEL_TO_HEIGHT = {
     131: 169.5,
     132: 136.62,
@@ -211,6 +214,24 @@ def _splev(da: xr.Dataset, height: float) -> xr.DataArray:
     )
 
 
+def _splev_varying_ker(c: np.ndarray, height: float, t: np.ndarray, k: int) -> float:
+    return sinterp.splev(height, (t, c, k))
+
+
+def _splev_varying(da: xr.Dataset, height: xr.DataArray) -> xr.DataArray:
+    """As :func:`_splev`, with a height for every time and cell."""
+    return xr.apply_ufunc(
+        _splev_varying_ker,
+        da["c"],
+        height,
+        input_core_dims=[["height"], []],
+        vectorize=True,
+        dask="parallelized",
+        output_dtypes=[da["c"].dtype],
+        kwargs={"t": da.attrs["t"], "k": da.attrs["k"]},
+    )
+
+
 class WindInterpolationModel(WindBaseModel):
     """Wind speed estimation based on a spline interpolation of the wind speed at different heights.
 
@@ -221,6 +242,15 @@ class WindInterpolationModel(WindBaseModel):
     (``slice(low, high)`` or ``slice(high, low)``); ``BaseModel.estimate`` normalizes
     slices to the coordinate monotonic direction before ``xarray.Dataset.sel``, including
     for descending coordinates (e.g. latitude).
+
+    **Height of the model levels.** ``LEVEL_TO_HEIGHT`` holds the levels' heights in the
+    standard atmosphere. The real heights are proportional to air temperature, so the
+    levels sit lower in cold air. Pass ``air_temperature`` to ``estimate`` (a Dataset with
+    ``t2m`` and optionally ``d2m`` and ``sp``, e.g. from
+    :func:`~geodata.model.wind.surface_pressure_temperature`, or a DataArray in K) to
+    account for this: the spline is read at ``height * 288.15 / T``. The stored spline
+    parameters do not change. Without it the fixed heights are used, which makes wind
+    speed too low in cold air and slightly too high in hot air.
 
     Example:
 
@@ -311,13 +341,44 @@ class WindInterpolationModel(WindBaseModel):
 
     def _estimate_dataset(self, params: xr.Dataset, **kwargs) -> xr.DataArray:
         height = float(kwargs["height"])
+        air_temperature = kwargs.get("air_temperature")
+        module = getattr(getattr(self, "source", None), "module", "era5")
+        if air_temperature is not None and module != "era5":
+            raise ValueError(
+                "air_temperature applies to ERA5 model levels only; "
+                f"this model's data come from {module!r}."
+            )
         self.check_height(height, params["height"].values)
         params = params.transpose("height", ...)
         params = cast(
             xr.Dataset,
             rechunk_dataset(params, force_full_chunk_dims=["height"]),
         )
-        result = _splev(params, height)
+        if air_temperature is None:
+            result = _splev(params, height)
+            note = "fixed, standard atmosphere"
+        else:
+            if isinstance(air_temperature, xr.Dataset):
+                air_temperature = level_temperature(air_temperature)
+            wind = params["c"].isel(height=0, drop=True)
+            if "valid_time" in wind.dims:
+                wind = wind.rename({"valid_time": "time"})
+            temp = align_to(air_temperature, wind)
+            if "valid_time" in params.dims:
+                temp = temp.rename({"time": "valid_time"})
+            read_at = (height * T_STD / temp).astype(np.float64)
+            top = float(params["height"].max())
+            above = float((read_at > top).mean())
+            if above > 0 and height <= top:
+                logger.warning(
+                    f"Hub height {height:.1f} m is above the top downloaded level in "
+                    f"{above:.2%} of the hours and cells (cold air, where the levels sit "
+                    "lower): wind speed is extrapolated there."
+                )
+            result = _splev_varying(params, read_at)
+            note = "follow air temperature: " + str(
+                air_temperature.attrs.get("source", "user-supplied temperature")
+            )
 
         # Some upstream ERA5 pipelines historically use `valid_time` for the time-like
         # coordinate. Normalize to `time` so we can enforce consistent dims.
@@ -329,4 +390,5 @@ class WindInterpolationModel(WindBaseModel):
         desired_order = ("time", "x", "y")
         if all(d in result.dims for d in desired_order):
             result = result.transpose(*desired_order)
+        result.attrs["level_heights"] = note
         return result

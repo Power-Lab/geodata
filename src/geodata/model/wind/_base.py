@@ -81,6 +81,8 @@ class WindBaseModel(BaseModel):
             **kwargs: Additional keyword arguments to pass to the model.
                 - `turbine` (str): Name of the wind turbine to estimate power output.
                 - `height` (int): Height at which to estimate wind speed. If not specified, the model will use the default height.
+                - `air_temperature` (xr.Dataset | xr.DataArray): ERA5 model levels only. Lets the height of the
+                  levels follow the air temperature; see :class:`WindInterpolationModel`.
 
         Raises:
             ValueError: If neither 'turbine' nor 'height' is specified in kwargs.
@@ -110,6 +112,7 @@ class WindBaseModel(BaseModel):
         months: slice | None = None,
         hour_average: bool = True,
         air_density: xr.Dataset | xr.DataArray | None = None,
+        air_temperature: xr.Dataset | xr.DataArray | None = None,
     ) -> xr.DataArray:
         """Estimate capacity factor (no losses).
 
@@ -134,6 +137,11 @@ class WindBaseModel(BaseModel):
                 estimate rho at hub height, or a DataArray of rho (kg/m3). Dims
                 (time, y, x); time stamps must cover those of the wind data. None (the
                 default) applies no adjustment and records that in the attributes.
+            air_temperature (xr.Dataset | xr.DataArray, optional): Lets the height of
+                ERA5's model levels follow the air temperature when wind speed is
+                interpolated to hub height; see :class:`WindInterpolationModel`. The
+                Dataset given as ``air_density`` can be passed here too. None (the
+                default) keeps the fixed standard-atmosphere heights.
 
         Returns:
             xr.DataArray: Capacity factor named ``cf``.
@@ -145,9 +153,16 @@ class WindBaseModel(BaseModel):
         except FileNotFoundError:
             raise ValueError(f"Wind turbine configuration '{turbine}' not found.")
 
+        extra = {} if air_temperature is None else {"air_temperature": air_temperature}
         speed = self.estimate(
-            years=years, months=months, xs=xs, ys=ys, height=turbineconf["hub_height"]
+            years=years,
+            months=months,
+            xs=xs,
+            ys=ys,
+            height=turbineconf["hub_height"],
+            **extra,
         )
+        level_heights = speed.attrs.get("level_heights")
 
         density_note = "none"
         if air_density is not None:
@@ -197,6 +212,7 @@ class WindBaseModel(BaseModel):
             {
                 "long_name": "wind capacity factor (no losses)",
                 "air_density": density_note,
+                **({"level_heights": level_heights} if level_heights else {}),
                 "units": "1",
                 "hub_height_m": float(turbineconf["hub_height"]),
                 "turbine": turbine if isinstance(turbine, str) else str(turbine),

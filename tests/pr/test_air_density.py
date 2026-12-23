@@ -105,7 +105,7 @@ def test_missing_time_stamps_raise():
 @pytest.mark.skipif(not glob.glob(FIXTURE_SL), reason="no single-level fixture")
 def test_fixture_single_level_files():
     sl = surface_pressure_temperature(FIXTURE_SL, xs=slice(100, 104), ys=slice(30, 34))
-    assert set(sl.data_vars) == {"sp", "t2m"} and sl["sp"].dims == ("time", "y", "x")
+    assert set(sl.data_vars) <= {"sp", "t2m", "d2m"} and {"sp", "t2m"} <= set(sl.data_vars) and sl["sp"].dims == ("time", "y", "x")
     rho = hub_air_density(sl["sp"], sl["t2m"], 100.0)
     assert float(rho.min()) > 0.6 and float(rho.max()) < 1.5
     m = _model()

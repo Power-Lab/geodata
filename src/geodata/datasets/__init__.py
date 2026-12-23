@@ -23,7 +23,7 @@ Attributes:
 """
 
 from . import era5, merra2
-from ._base import DatasetType
+from ._base import MissingDataError, DatasetType
 from ._base import _registry as registry
 
 __all__ = [
@@ -32,6 +32,7 @@ __all__ = [
     "registry",
     "register_hrrr",
     "DatasetType",
+    "MissingDataError",
     "load_dataset",
     "list_datasets",
 ]

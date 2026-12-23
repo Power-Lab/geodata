@@ -192,8 +192,8 @@ class BaseModel(abc.ABC):
                 f"Weather data config {source.weather_config} is not supported by this model."
             )
 
-        if not source.downloaded:
-            raise ValueError("The source Dataset for this model is not prepared.")
+        # Models only read files on disk; downloading is a separate, explicit step
+        source.require_files()
 
         self.source = source
         self.quick_check = kwargs.get("quick_check", False)

@@ -35,6 +35,12 @@ DatasetType = TypeVar("DatasetType", bound="BaseDataset")
 _registry: dict[str, DatasetType] = {}
 
 
+class MissingDataError(FileNotFoundError, ValueError):
+    """Input files are not on disk. Raised instead of downloading: geodata contacts a
+    data server only in :meth:`BaseDataset.download`.
+    """
+
+
 @dataclasses.dataclass
 class AtomicDataset:
     """AtomicDataset is a class that encapsulates an individual xarray file that was
@@ -49,6 +55,7 @@ class AtomicDataset:
     file_hash: str | None = None
     url: str | tuple[str] | None = None
     spinup: bool | None = None
+    save_path: Path | None = None  # where to write instead, during a download
 
     def __post_init__(self):
         if not isinstance(self.dataset, BaseDataset):
@@ -57,6 +64,8 @@ class AtomicDataset:
     @property
     def path(self):
         """The path where the file should be saved"""
+        if self.save_path is not None:
+            return self.save_path
         if self.day is None:
             return self.dataset.storage_root / str(self.year) / f"{self.month:02d}.nc"
         else:
@@ -256,6 +265,34 @@ class BaseDataset(abc.ABC):
             self._downloaded = self._check_downloaded()
         return self._downloaded
 
+    def missing_files(self) -> list["AtomicDataset"]:
+        """Files of the requested period that are not on disk. Never uses the network."""
+        return [file for file in self.catalog if not file.check()]
+
+    def require_files(self) -> None:
+        """Raise :class:`MissingDataError`, listing what is missing, unless every file of
+        the requested period is on disk. Never uses the network.
+        """
+        missing = self.missing_files()
+        if missing:
+            raise MissingDataError(self._missing_message(missing))
+
+    def _missing_message(self, missing: list["AtomicDataset"]) -> str:
+        periods: dict[str, int] = {}
+        for file in missing:
+            key = f"{file.year}-{file.month:02d}"
+            periods[key] = periods.get(key, 0) + 1
+        total = len(self.catalog)
+        listed = ", ".join(
+            f"{k} ({n} file{'s' if n > 1 else ''})" for k, n in list(periods.items())[:24]
+        )
+        more = f", and {len(periods) - 24} more months" if len(periods) > 24 else ""
+        return (
+            f"{self.weather_config}: {len(missing)} of {total} files are not on disk.\n"
+            f"  looked in: {self.storage_root}\n"
+            f"  missing:   {listed}{more}"
+        )
+
     def _check_downloaded(self):
         # Check if the dataset is downloaded
         for file in tqdm(
@@ -281,7 +318,12 @@ class BaseDataset(abc.ABC):
 
     def download(self, force: bool = False):
         """Method to download the dataset. This method should download the
-        dataset files and store them in the appropriate location. If the dataset
+        dataset files and store them in the appropriate location. It is the only
+        step that contacts the data server; opening a dataset and running a model
+        read files on disk and never download.
+
+        Each file is written as ``<name>.part`` and renamed once it is complete, so an
+        interrupted download is not taken for a finished file. If the dataset
         is specified as a ``testing'' dataset, only the first three (3) days
         of the dataset will be downloaded.
 
@@ -303,33 +345,34 @@ class BaseDataset(abc.ABC):
             # We first must ensure the directory exists
             file.path.parent.mkdir(parents=True, exist_ok=True)
 
-            self._download_file(file)
-
-            if file.check():
-                logger.debug("Postprocessing %s", file.path)
-                # Check if this is a wind-solar dataset and use h5netcdf engine
-                # is_wind_solar = "wind_solar" in self.weather_config
-                # if is_wind_solar:
-                ds = xr.open_dataset(file.path, engine="h5netcdf").chunk("auto")
-                # else:
-                #     ds = xr.open_dataset(file.path).chunk("auto")
-                ds = self._rename_and_clean_coords(ds)
-                ds = self._dataset_postprocess(ds)
-
-                # xarray does not support overwriting files, so we must save the
-                # dataset to a new file and then rename it backwards
-                postprocessed_path = file.path.with_stem(file.path.stem + "_postprocessed")
-                # if is_wind_solar:
-                ds.to_netcdf(postprocessed_path, engine="h5netcdf")
-                # else:
-                #     ds.to_netcdf(postprocessed_path)
-                ds.close()
-
-                file.path.unlink()
-                postprocessed_path.rename(file.path)
+            self._download_and_postprocess(file)
+            # A replaced file has a new content hash
+            file.file_hash = None
 
         logger.info(f"Downloaded {self}")
         logger.info("Cleaning and renaming coordinates")
+
+    def _download_and_postprocess(self, file: AtomicDataset):
+        """Download one file next to its final place and move it there when complete."""
+        final = file.path
+        # Not ending in ".nc": a month's folder is read with "*.nc"
+        raw = final.with_name(final.name + ".download.part")
+        done = final.with_name(final.name + ".part")
+        try:
+            raw.unlink(missing_ok=True)
+            self._download_file(dataclasses.replace(file, save_path=raw))
+            if not raw.exists():
+                raise RuntimeError(f"The download of {final} produced no file.")
+
+            logger.debug("Postprocessing %s", final)
+            with xr.open_dataset(raw, engine="h5netcdf") as opened:
+                ds = self._rename_and_clean_coords(opened.chunk("auto"))
+                ds = self._dataset_postprocess(ds)
+                ds.to_netcdf(done, engine="h5netcdf")
+            done.replace(final)
+        finally:
+            raw.unlink(missing_ok=True)
+            done.unlink(missing_ok=True)
 
     def _dataset_postprocess(self, ds: xr.Dataset | xr.DataArray, **kwargs):
         """Method to postprocess the dataset after it has been downloaded.

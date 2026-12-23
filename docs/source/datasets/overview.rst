@@ -137,6 +137,12 @@ to re-fetch):
     if not ds.downloaded:
         ds.download()
 
+``download()`` is the only step that uses the network. Opening a dataset and running a model
+read files on disk; if a file is missing they raise ``MissingDataError``, which names the folder
+searched and the missing months, and do not download it. ``missing_files()`` returns the missing
+files, and ``require_files()`` raises the error if there are any. Files are written under a
+temporary name and renamed when complete, so an interrupted download can simply be run again.
+
 Dataset's Interoperability with Cutout
 ------------------------------------------------
 

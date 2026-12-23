@@ -45,6 +45,8 @@ from geodata.logging import logger
 from geodata.utils import to_lon180
 from .calculations import calculate_pvlib_solarposition, calculate_dni, calculate_ghi, calculate_relative_humidity, calculate_precipitable_water, convert_kelvin_to_celsius, sun_position_offsets
 from .plant import PlantSpec
+from .cell_temperature import fuentes_model
+from .shading import RowShadingModelChain
 from tqdm.auto import tqdm
 
 
@@ -410,7 +412,13 @@ def _process_single_coordinate(args):
             # each stamp (mid-hour, or the middle of the sunlit part of the hour).
             eff = stamps.tz_localize('UTC') if stamps.tz is None else stamps.tz_convert('UTC')
             weather.index = eff - pd.to_timedelta(offset, unit='min')
-            mc = ModelChain(cell_system, location, **model_chain_kwargs)
+            if spec.temperature_model == "fuentes":
+                model_chain_kwargs = {**model_chain_kwargs, "temperature_model": fuentes_model}
+            if spec.row_shading:
+                mc = RowShadingModelChain(cell_system, location, **model_chain_kwargs)
+                mc.row_gcr = spec.gcr
+            else:
+                mc = ModelChain(cell_system, location, **model_chain_kwargs)
             mc.run_model(weather)
             ac = np.clip(np.asarray(mc.results.ac, dtype=float), 0.0, None)
             subset['ac'] = ac
@@ -676,9 +684,12 @@ class Pvlib(BaseModel):
             azimuth: ``"equator"`` (180 north of the equator, 0 south of it) or degrees.
             **kwargs: Further :class:`~geodata.model.pvlib.plant.PlantSpec` fields:
                 ``gcr`` (0.4), ``max_angle`` (45), ``backtrack`` (True),
-                ``axis_tilt`` (0), ``axis_azimuth`` (180), ``modules_per_string``
+                ``axis_tilt`` (0), ``axis_azimuth`` (180), ``row_shading`` (False:
+                rows do not shade each other; True: shading at ``gcr``, for both
+                mounts), ``modules_per_string``
                 (auto from inverter voltages), ``module_type`` ("glass_polymer"),
-                ``racking_model`` ("open_rack"), ``temperature_model_parameters``.
+                ``racking_model`` ("open_rack"), ``temperature_model`` ("sapm", or
+                "fuentes": heat balance as in SAM), ``temperature_model_parameters``.
 
         Returns:
             The :class:`PlantSpec`, also stored as ``self.plant``.

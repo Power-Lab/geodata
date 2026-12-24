@@ -85,8 +85,20 @@ def test_generic_curve_shape_and_cut_speeds():
     V, P = np.asarray(c["V"]), np.asarray(c["POW"])
     assert c["P"] == 1.0 and c["hub_height"] == 100.0
     assert P.max() == pytest.approx(1.0, abs=1e-6)
-    assert np.all(P[V <= 3.0] == 0) and np.all(P[V >= 25.0] == 0)
+    assert np.all(P[V < 3.0] == 0) and np.all(P[V > 25.0] == 0)
     assert np.all(np.diff(P[(V > 3.0) & (V < 25.0)]) >= -1e-9)
+
+
+def test_cut_speeds_are_steps_not_ramps():
+    full = get_generic_windturbineconfig(250, 100, cut_in=0.5, cut_out=39.0)
+    for lo, hi in ((3.0, 25.0), (3.1, 24.9)):  # on and between table points
+        c = get_generic_windturbineconfig(250, 100, cut_in=lo, cut_out=hi)
+        assert np.all(np.diff(c["V"]) > 0)
+        v = np.array([lo - 0.01, lo, lo + 0.1, 12.0, hi, hi + 0.01])
+        got = np.interp(v, c["V"], c["POW"])
+        want = np.interp(v, full["V"], full["POW"])
+        np.testing.assert_allclose(got[1:-1], want[1:-1], atol=1e-9)
+        assert got[0] == 0 and got[-1] == 0 and got[1] > 0
 
 
 def test_lower_specific_power_gives_more_power_at_moderate_speed():

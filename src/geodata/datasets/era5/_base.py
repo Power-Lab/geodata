@@ -14,6 +14,7 @@
 # along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 import logging
+from functools import cached_property
 
 import numpy as np
 import xarray as xr
@@ -82,7 +83,16 @@ class ERA5BaseDataset(BaseDataset):
 
     def _extra_setup(self, **kwargs):
         self.logger = logging.getLogger(__name__.replace("._base", ".client"))
-        self.client = cdsapi.Client(
+
+    @cached_property
+    def client(self):
+        """CDS client, made at the first download only: creating it contacts the CDS
+        server, which must not be needed (or waited for) when the files are on disk."""
+        if cdsapi is None:
+            raise ImportError(
+                "Downloading ERA5 needs cdsapi: pip install 'geodata-re[download]'."
+            )
+        return cdsapi.Client(
             info_callback=self.logger.info,
             error_callback=self.logger.error,
             debug_callback=self.logger.debug,

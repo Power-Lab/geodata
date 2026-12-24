@@ -35,6 +35,7 @@ import pandas as pd
 from pvlib import pvsystem, temperature
 
 from .calculations import latitude_optimal_orientation
+from .cell_temperature import fuentes_parameters
 
 INVERTER_SCALED_KEYS = ("Paco", "Pdco", "Pso", "Pnt")
 
@@ -81,9 +82,11 @@ class PlantSpec:
     gcr: float = 0.4
     max_angle: float = 45.0
     backtrack: bool = True
+    row_shading: bool = False  # loss from neighbouring rows, at `gcr`
     modules_per_string: int | None = None
     module_type: str = "glass_polymer"
     racking_model: str = "open_rack"
+    temperature_model: str = "sapm"  # "sapm" or "fuentes"
     temperature_model_parameters: dict | None = None
     inverter_scale: float = 10.0
     max_ratio_error: float = 0.01
@@ -97,11 +100,19 @@ class PlantSpec:
             raise ValueError(f"mount must be 'fixed' or 'single_axis', got {self.mount!r}")
         self.module_parameters = pd.Series(self.module_parameters)
         self.inverter_parameters = pd.Series(self.inverter_parameters)
+        if self.row_shading and not 0 < self.gcr < 1:
+            raise ValueError(f"gcr must be between 0 and 1 for row shading, got {self.gcr}")
         if self.modules_per_string is None:
             self.modules_per_string = default_modules_per_string(
                 self.module_parameters, self.inverter_parameters
             )
-        if self.temperature_model_parameters is None:
+        if self.temperature_model not in ("sapm", "fuentes"):
+            raise ValueError(
+                f"temperature_model must be 'sapm' or 'fuentes', got {self.temperature_model!r}"
+            )
+        if self.temperature_model_parameters is None and self.temperature_model == "fuentes":
+            self.temperature_model_parameters = fuentes_parameters(self.racking_model)
+        elif self.temperature_model_parameters is None:
             glass = "glass_glass" if self.module_type == "glass_glass" else "glass_polymer"
             self.temperature_model_parameters = temperature.TEMPERATURE_MODEL_PARAMETERS[
                 "sapm"
@@ -179,7 +190,11 @@ class PlantSpec:
             "inverter": str(self.inverter_parameters.name),
             "module_type": self.module_type,
             "modules_per_string": int(self.modules_per_string),
+            "row_shading": int(self.row_shading),
+            "temperature_model": self.temperature_model,
         }
+        if self.row_shading:
+            d["gcr"] = self.gcr
         if self.mount == "fixed":
             d["tilt"] = str(self.tilt)
             d["azimuth"] = str(self.azimuth)
